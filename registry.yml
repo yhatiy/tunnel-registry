@@ -1,0 +1,7 @@
+# Named tunnel registry. One flat map per entry under tunnels.
+tunnels:
+  - name: db
+    host: 10.0.0.31
+    port: 5432
+    local: 15432
+    user: deploy
