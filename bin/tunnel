@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Named SSH tunnels started and stopped from a registry file.
+set -euo pipefail
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=../lib/registry.sh
+. "$SCRIPT_DIR/../lib/registry.sh"
+
+RUN_DIR=${TUNNEL_RUN_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/tunnel-manager}
+SSH_BIN=${TUNNEL_SSH:-ssh}
+
+usage() {
+  cat <<'USAGE'
+tunnel - named SSH tunnels from a registry file
+
+  tunnel list              print registry entries
+  tunnel check             validate the registry
+  tunnel start <name>      open a tunnel in the background
+  tunnel stop <name>       close a running tunnel
+  tunnel status [name]     show state for one or all tunnels
+
+Environment:
+  TUNNEL_REGISTRY  registry path (default ./registry.yml)
+  TUNNEL_RUN_DIR   pid and log directory
+  TUNNEL_SSH       ssh binary (default ssh)
+USAGE
+}
+
+pid_file() { printf '%s/%s.pid' "$RUN_DIR" "$1"; }
+log_file() { printf '%s/%s.log' "$RUN_DIR" "$1"; }
+
+running_pid() {
+  local file pid
+  file=$(pid_file "$1")
+  [ -f "$file" ] || return 1
+  pid=$(cat "$file" 2>/dev/null || true)
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  printf '%s' "$pid"
+}
+
+cmd_list() {
+  local name host port local_port
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    host=$(registry_field "$name" host)
+    port=$(registry_field "$name" port)
+    local_port=$(registry_field "$name" local)
+    printf '%-16s %s:%s -> 127.0.0.1:%s\n' "$name" "$host" "$port" "$local_port"
+  done < <(registry_names)
+}
+
+cmd_check() {
+  registry_validate
+}
+
+cmd_start() {
+  local name=${1:-} host port local_port user pid target
+  [ -n "$name" ] || { printf 'start needs a tunnel name\n' >&2; return 2; }
+  if ! registry_has "$name"; then
+    printf 'unknown tunnel: %s\n' "$name" >&2
+    return 2
+  fi
+  if pid=$(running_pid "$name"); then
+    printf '%s already running (pid %s)\n' "$name" "$pid"
+    return 0
+  fi
+  host=$(registry_field "$name" host)
+  port=$(registry_field "$name" port)
+  local_port=$(registry_field "$name" local)
+  user=$(registry_field "$name" user)
+  mkdir -p "$RUN_DIR"
+  target="$host"
+  [ -n "$user" ] && target="$user@$host"
+  "$SSH_BIN" -N -o ExitOnForwardFailure=yes \
+    -L "127.0.0.1:${local_port}:${host}:${port}" "$target" \
+    >"$(log_file "$name")" 2>&1 &
+  pid=$!
+  printf '%s\n' "$pid" >"$(pid_file "$name")"
+  sleep 0.2
+  if ! kill -0 "$pid" 2>/dev/null; then
+    printf '%s failed to start, see %s\n' "$name" "$(log_file "$name")" >&2
+    rm -f "$(pid_file "$name")"
+    return 1
+  fi
+  printf 'started %s (pid %s) on 127.0.0.1:%s\n' "$name" "$pid" "$local_port"
+}
+
+cmd_stop() {
+  local name=${1:-} pid i
+  [ -n "$name" ] || { printf 'stop needs a tunnel name\n' >&2; return 2; }
+  if ! pid=$(running_pid "$name"); then
+    printf '%s is not running\n' "$name"
+    rm -f "$(pid_file "$name")"
+    return 0
+  fi
+  kill "$pid" 2>/dev/null || true
+  i=0
+  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  rm -f "$(pid_file "$name")"
+  printf 'stopped %s\n' "$name"
+}
+
+cmd_status() {
+  local name=${1:-} pid
+  if [ -n "$name" ]; then
+    if pid=$(running_pid "$name"); then
+      printf '%s running (pid %s)\n' "$name" "$pid"
+      return 0
+    fi
+    printf '%s stopped\n' "$name"
+    return 1
+  fi
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if pid=$(running_pid "$name"); then
+      printf '%-16s running (pid %s)\n' "$name" "$pid"
+    else
+      printf '%-16s stopped\n' "$name"
+    fi
+  done < <(registry_names)
+}
+
+main() {
+  local cmd=${1:-}
+  if [ $# -gt 0 ]; then shift; fi
+  case "$cmd" in
+    list) cmd_list ;;
+    check) cmd_check ;;
+    start) cmd_start "${1:-}" ;;
+    stop) cmd_stop "${1:-}" ;;
+    status) cmd_status "${1:-}" ;;
+    ''|-h|--help|help) usage ;;
+    *) printf 'unknown command: %s\n' "$cmd" >&2; usage >&2; return 2 ;;
+  esac
+}
+
+main "$@"
