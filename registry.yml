@@ -1,7 +1,18 @@
 # Named tunnel registry. One flat map per entry under tunnels.
+# name, host, port and local are required; user is optional.
 tunnels:
+  - name: api
+    host: 10.0.0.12
+    port: 8080
+    local: 18080
+    user: deploy
   - name: db
     host: 10.0.0.31
     port: 5432
     local: 15432
+    user: deploy
+  - name: redis
+    host: 10.0.0.31
+    port: 6379
+    local: 16379
     user: deploy
