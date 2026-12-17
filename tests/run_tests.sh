@@ -27,6 +27,18 @@ tunnels:
     port: 5432
 YAML
 
+cat >"$WORK/dup.yml" <<'YAML'
+tunnels:
+  - name: db
+    host: 10.0.0.31
+    port: 5432
+    local: 15432
+  - name: db
+    host: 10.0.0.32
+    port: 5432
+    local: 15433
+YAML
+
 export TUNNEL_REGISTRY="$WORK/registry.yml"
 export TUNNEL_RUN_DIR="$WORK/run"
 export TUNNEL_SSH="$STUB/ssh"
@@ -61,6 +73,12 @@ check "status after stop" "db stopped" "$("$TUNNEL" status db)"
 
 "$TUNNEL" check >/dev/null 2>&1
 check "check flags broken entry" "1" "$?"
+
+TUNNEL_REGISTRY="$WORK/dup.yml" "$TUNNEL" check >/dev/null 2>&1
+check "duplicate flagged" "1" "$?"
+
+TUNNEL_REGISTRY="$WORK/dup.yml" "$TUNNEL" list >/dev/null 2>&1
+check "list works with duplicates" "0" "$?"
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
